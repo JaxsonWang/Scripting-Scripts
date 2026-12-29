@@ -1,0 +1,48 @@
+{
+  "iconImage" : null,
+  "version" : "1.2.2",
+  "intentInputTypes" : [
+    "text"
+  ],
+  "runInApp" : false,
+  "description" : "从 SideStore 续签日志读取签名到期时间，显示桌面倒计时",
+  "remoteResource" : {
+    "url" : "https://xget.xi-xu.me/gh/JaxsonWang/Scripting-Scripts/raw/refs/heads/main/releases/RefreshSideStore.scripting"
+  },
+  "color" : "#2686C5",
+  "localizedNames" : {
+    "de" : "",
+    "fr" : "",
+    "en" : "",
+    "ru" : "",
+    "ja" : "",
+    "es" : "",
+    "pt" : "",
+    "zh" : "",
+    "it" : ""
+  },
+  "localizedDescriptions" : {
+    "fr" : "",
+    "ru" : "",
+    "es" : "",
+    "pt" : "",
+    "it" : "",
+    "ja" : "",
+    "en" : "",
+    "de" : "",
+    "zh" : ""
+  },
+  "permissions" : null,
+  "remoteDefinitionId" : null,
+  "contributors" : [
+
+  ],
+  "entry" : "index.tsx",
+  "author" : {
+    "homepage" : "https://github.com/JaxsonWang",
+    "email" : "jaxson.j.wang@gmail.com",
+    "name" : "淮城一只猫"
+  },
+  "icon" : "arrow.trianglehead.2.clockwise.rotate.90",
+  "name" : "RefreshSideStore"
+}
