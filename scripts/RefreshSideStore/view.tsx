@@ -1,4 +1,4 @@
-import { Button, Circle, GeometryReader, HStack, Image, PathShape, Spacer, Text, VStack, ZStack } from 'scripting'
+import { Button, Circle, GeometryReader, HStack, Image, PathShape, Spacer, Text, TimerIntervalLabel, VStack, ZStack } from 'scripting'
 import { countdown, shortDate } from './model'
 import type { Settings, WidgetState } from './runtime'
 import { DEFAULT_BACKGROUNDS, backgroundGradient } from './appearance'
@@ -42,21 +42,43 @@ function colorWithAlpha(hex: string, alpha: number): any {
   return `rgba(${r},${g},${b},${alpha})`
 }
 
-function ProgressBlocks({ expiresAt, now, totalDays, width }: { expiresAt: number; now: number; totalDays: number; width: number }) {
-  const progress = countdown(expiresAt, now, totalDays).progress
+const TRACK_COLOR = 'rgba(127,127,127,0.22)'
+
+function ProgressBlocks({ progress, width }: { progress: number; width: number }) {
   const color = pointColor(progress)
-  const filled = Math.max(0, Math.min(10, Math.round(progress * 10)))
+  const blockWidth = Math.max(0, (width - 27) / 10)
   return (
     <HStack spacing={3} frame={{ width, height: 6 }}>
-      {Array.from({ length: 10 }, (_, index) => (
-        <Text
-          font={1}
-          frame={{ width: Math.max(0, (width - 27) / 10), height: 5 }}
-          background={{ style: index < filled ? color : 'rgba(127,127,127,0.18)', shape: { type: 'rect', cornerRadius: 2.5 } }}
-        >
-          {' '}
-        </Text>
-      ))}
+      {Array.from({ length: 10 }, (_, index) => {
+        const fraction = Math.max(0, Math.min(1, progress * 10 - index))
+        return (
+          <Text
+            key={index}
+            font={1}
+            frame={{ width: blockWidth, height: 5 }}
+            background={{
+              style:
+                fraction === 0
+                  ? TRACK_COLOR
+                  : fraction === 1
+                    ? color
+                    : {
+                        stops: [
+                          { color, location: 0 },
+                          { color, location: fraction },
+                          { color: TRACK_COLOR, location: fraction },
+                          { color: TRACK_COLOR, location: 1 }
+                        ],
+                        startPoint: 'leading',
+                        endPoint: 'trailing'
+                      },
+              shape: { type: 'rect', cornerRadius: 2.5 }
+            }}
+          >
+            {' '}
+          </Text>
+        )
+      })}
     </HStack>
   )
 }
@@ -97,10 +119,14 @@ export function Dial({
   const p = (n: number) => n * scale
   const app = state.snapshot?.app
   const value = countdown(app?.expiresAt, now, settings.totalDays)
-  const angle = ((160 + 220 * value.progress) * Math.PI) / 180
+  const startAngle = (160 * Math.PI) / 180
+  const sweep = (220 * Math.PI) / 180
+  const arc = { center: { x: p(80), y: p(94) }, radius: p(55), startAngle }
+  const angle = startAngle + sweep * value.progress
   const point = { x: p(80 + 55 * Math.cos(angle)), y: p(94 + 55 * Math.sin(angle)) }
   const markerColor = pointColor(value.progress)
-  const status = state.stale && app ? '缓存 · 天' : '签名倒计时/天'
+  const status = value.expired ? '已到期' : '剩余天数'
+  const ticking = app && !value.expired
 
   return (
     <ZStack frame={{ width: size, height: size }}>
@@ -120,19 +146,24 @@ export function Dial({
       </HStack>
       <PathShape
         frame={{ width: size, height: size }}
-        stroke={{
-          shapeStyle: app
-            ? {
-                colors: ['#B82020', '#F08A1D', '#F5D627', '#F5D627', '#89C853', '#26A67A'],
-                center: { x: 0.5, y: 94 / 160 },
-                startAngle: { type: 'degrees', value: 160 },
-                endAngle: { type: 'degrees', value: 380 }
-              }
-            : 'tertiaryLabel',
-          strokeStyle: { lineWidth: p(10), lineCap: 'round' }
-        }}
-        draw={path => path.addRelativeArc({ center: { x: p(80), y: p(94) }, radius: p(55), startAngle: (160 * Math.PI) / 180, delta: (220 * Math.PI) / 180 })}
+        stroke={{ shapeStyle: TRACK_COLOR, strokeStyle: { lineWidth: p(10), lineCap: 'round' } }}
+        draw={path => path.addRelativeArc({ ...arc, delta: sweep })}
       />
+      {value.progress > 0 ? (
+        <PathShape
+          frame={{ width: size, height: size }}
+          stroke={{
+            shapeStyle: {
+              colors: ['#B82020', '#F08A1D', '#F5D627', '#F5D627', '#89C853', '#26A67A'],
+              center: { x: 0.5, y: 94 / 160 },
+              startAngle: { type: 'degrees', value: 160 },
+              endAngle: { type: 'degrees', value: 380 }
+            },
+            strokeStyle: { lineWidth: p(10), lineCap: 'round' }
+          }}
+          draw={path => path.addRelativeArc({ ...arc, delta: sweep * value.progress })}
+        />
+      ) : null}
       {app ? (
         <ZStack frame={{ width: p(24), height: p(24) }} position={point}>
           <Circle fill={colorWithAlpha(markerColor, 0.2)} frame={{ width: p(22), height: p(22) }} />
@@ -145,18 +176,33 @@ export function Dial({
         font={p(9)}
         fontWeight="semibold"
         foregroundStyle={value.expired ? 'systemRed' : 'secondaryLabel'}
-        frame={{ width: p(70), height: p(16) }}
+        frame={{ width: p(50), height: p(16) }}
         background={{
           style: colorWithAlpha(markerColor, 0.1),
           shape: 'capsule'
         }}
-        position={{ x: p(80), y: p(70) }}
+        position={{ x: p(80), y: p(ticking ? 64 : 70) }}
       >
         {status}
       </Text>
-      <Text font={p(36)} fontWeight="bold" fontDesign="rounded" foregroundStyle="label" position={{ x: p(80), y: p(99) }}>
+      <Text font={p(36)} fontWeight="bold" fontDesign="rounded" foregroundStyle="label" position={{ x: p(80), y: p(ticking ? 91 : 99) }}>
         {value.text}
       </Text>
+      {ticking ? (
+        <TimerIntervalLabel
+          from={new Date(now)}
+          to={new Date(app.expiresAt)}
+          countsDown
+          showsHours
+          font={p(11)}
+          fontDesign="monospaced"
+          foregroundStyle="secondaryLabel"
+          multilineTextAlignment="center"
+          lineLimit={1}
+          frame={{ width: p(96), height: p(15) }}
+          position={{ x: p(80), y: p(117) }}
+        />
+      ) : null}
       <HStack
         spacing={p(4)}
         frame={{ width: p(114), height: p(24) }}
@@ -257,7 +303,7 @@ export function WidgetView({ state, settings, now, medium = false }: { state: Wi
                           {value.expired ? '已到期' : `${value.text} 天`}
                         </Text>
                       </HStack>
-                      <ProgressBlocks expiresAt={item.expiresAt} now={now} totalDays={settings.totalDays} width={rightWidth} />
+                      <ProgressBlocks progress={value.progress} width={rightWidth} />
                     </VStack>
                   )
                 })}

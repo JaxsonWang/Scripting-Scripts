@@ -1,4 +1,5 @@
 export const DAY_MS = 86400000
+const TENTH_DAY_MS = DAY_MS / 10
 
 export type AppRecord = {
   name: string
@@ -29,13 +30,25 @@ export function countdown(expiresAt: number | undefined, now: number, totalDays:
   }
   const remaining = Math.max(0, expiresAt - now)
   const days = remaining / DAY_MS
-  // Round to 1 decimal place (e.g. >= 6.95 days rounds to 7.0, < 6.95 days rounds to 6.9).
+  // 用整数毫秒划分 0.1 天的边界，避免高估剩余时间
   return {
-    text: days >= 1 ? (Math.round(days * 10) / 10).toFixed(1) : remaining > 0 ? '<1' : '0',
+    text: days >= 1 ? (Math.floor(remaining / TENTH_DAY_MS) / 10).toFixed(1) : remaining > 0 ? '<1' : '0',
     unit: '天',
     progress: Math.max(0, Math.min(1, days / Math.max(1, totalDays))),
     expired: expiresAt <= now
   }
+}
+
+// 秒数由系统计时器更新，常规日志检查不需要跟随秒数刷新
+export function nextWidgetReload(apps: AppRecord[], now: number): Date {
+  let next = now + 30 * 60_000
+  for (const { expiresAt } of apps) {
+    const remaining = expiresAt - now
+    if (remaining <= 0 || !Number.isFinite(remaining)) continue
+    const change = remaining < DAY_MS ? expiresAt : now + (remaining % TENTH_DAY_MS) + 1000
+    next = Math.min(next, change)
+  }
+  return new Date(next)
 }
 
 export function shortDate(ms?: number): string {

@@ -5,11 +5,58 @@ import 'tsx/cjs'
 
 const load = createRequire(import.meta.url)
 const { newLogDiagnostics, parseConsoleLog } = load('../scripts/RefreshSideStore/console-logs.ts')
-const { getSettings, readWidgetState } = load('../scripts/RefreshSideStore/runtime.ts')
+const { countdown, DAY_MS, nextWidgetReload } = load('../scripts/RefreshSideStore/model.ts')
+const { getSettings, lastWidgetError, readWidgetState, recordWidgetRead } = load('../scripts/RefreshSideStore/runtime.ts')
 const id = 'com.kdt.livecontainer'
 const timestamp = '2026-12-29T09:32:53.912'
 const expiry = '2027-01-05 01:32:53 +0000'
 const expiresAt = Date.parse('2027-01-05T01:32:53Z')
+
+test('the dial uses elapsed milliseconds, not rounded days or the log read time', () => {
+  const now = Date.parse('2026-12-29T10:42:00+08:00')
+  const current = countdown(expiresAt, now, 7)
+  assert.equal(current.text, '6.9')
+  assert.equal(current.progress, (expiresAt - now) / DAY_MS / 7)
+  assert.ok(countdown(expiresAt, now + 60_000, 7).progress < current.progress)
+  assert.equal(countdown(expiresAt, expiresAt - 7 * DAY_MS, 7).text, '7.0')
+  assert.equal(countdown(expiresAt, expiresAt - 7 * DAY_MS + 1, 7).text, '6.9')
+  assert.equal(countdown(expiresAt, expiresAt - DAY_MS, 7).text, '1.0')
+  assert.equal(countdown(expiresAt, expiresAt - DAY_MS + 1, 7).text, '<1')
+  assert.equal(countdown(expiresAt, expiresAt, 7).progress, 0)
+  assert.equal(countdown(expiresAt, expiresAt, 7).expired, true)
+  assert.equal(countdown(undefined, now, 7).text, '—')
+})
+
+test('widget requests a reload at the earliest visible day change, expiry or log check', () => {
+  const now = Date.parse('2026-12-29T10:42:00+08:00')
+  const changing = { expiresAt: now + 2 * DAY_MS + 120_000 }
+  const expiring = { expiresAt: now + 60_000 }
+  assert.equal(nextWidgetReload([{ expiresAt }], now).getTime(), now + 30 * 60_000)
+  assert.equal(nextWidgetReload([{ expiresAt }, changing], now).getTime(), now + 121_000)
+  assert.equal(nextWidgetReload([changing, expiring], now).getTime(), expiring.expiresAt)
+  assert.equal(nextWidgetReload([{ expiresAt: now }], now).getTime(), now + 30 * 60_000)
+  assert.equal(nextWidgetReload([], now).getTime(), now + 30 * 60_000)
+})
+
+test('widget errors stay in settings for the selected folder and clear on recovery without repeated writes', t => {
+  const store = new Map()
+  const set = t.mock.fn((key, value) => Boolean(store.set(key, value)))
+  const remove = t.mock.fn(key => store.delete(key))
+  globalThis.Storage = { get: key => store.get(key) ?? null, set, remove }
+  t.after(() => {
+    delete globalThis.Storage
+  })
+  recordWidgetRead('logs')
+  recordWidgetRead('logs', '日志目录暂不可用')
+  recordWidgetRead('logs', '日志目录暂不可用')
+  assert.equal(set.mock.callCount(), 1)
+  assert.equal(lastWidgetError('logs'), '日志目录暂不可用')
+  assert.equal(lastWidgetError('other'), null)
+  recordWidgetRead('logs')
+  recordWidgetRead('logs')
+  assert.equal(lastWidgetError('logs'), null)
+  assert.equal(remove.mock.callCount(), 1)
+})
 const debug = message => `${timestamp} [D]: ${message}\n`
 const start = app => debug(`[AppManager] performOperation: Starting execution for app: ${app}`)
 const profile = (app, date) => debug(`[FetchProvisioningProfiles] Main profile prepared successfully for ${app}, expiration: ${date}`)
@@ -106,11 +153,14 @@ test('only the selected log directory supplies results, including after an upgra
   const empty = await readWidgetState({ ...settings, logBookmark: undefined })
   assert.equal(empty.snapshot, undefined)
   assert.match(empty.error, /ConsoleLogs/)
-  assert.equal((await readWidgetState(settings)).snapshot.app.expiresAt, expiresAt)
-  assert.equal((await readWidgetState(settings)).snapshot.app.name, 'LiveContainer')
+  const first = await readWidgetState(settings)
+  assert.equal(first.snapshot.app.expiresAt, expiresAt)
+  assert.equal(first.changed, true)
+  assert.equal(first.snapshot.app.name, 'LiveContainer')
+  assert.equal((await readWidgetState(settings)).changed, false)
   assert.equal(reads, 1)
   const diagnostics = newLogDiagnostics()
-  await readWidgetState(settings, { diagnostics })
+  assert.equal((await readWidgetState(settings, { diagnostics })).changed, false)
   assert.equal(reads, 2)
   assert.equal(diagnostics.unchanged, 1)
   assert.equal(diagnostics.confirmed, 1)
@@ -123,6 +173,7 @@ test('only the selected log directory supplies results, including after an upgra
   const current = await readWidgetState(settings)
   assert.equal(current.snapshot.app.expiresAt, Date.UTC(2027, 0, 6, 1, 32, 53))
   assert.equal(current.stale, false)
+  assert.equal(current.changed, true)
   assert.equal((await readWidgetState({ ...settings, logBookmark: 'other' })).snapshot, undefined)
   files.set('/logs/console.log', start(id) + profile(id, expiry))
   assert.deepEqual((await readWidgetState(settings)).snapshot, current.snapshot)
@@ -130,6 +181,7 @@ test('only the selected log directory supplies results, including after an upgra
   const cached = await readWidgetState(settings)
   assert.deepEqual(cached.snapshot, current.snapshot)
   assert.equal(cached.stale, true)
+  assert.equal(cached.changed, false)
   assert.doesNotMatch(JSON.stringify([...store]), /FetchProvisioningProfiles/)
   globalThis.FileManager.bookmarkedPath = () => '/logs'
   files.set('/logs/console.log', (start(id) + finish(id, 'deactivate')).replaceAll('2026-12-29T', '2026-12-31T'))

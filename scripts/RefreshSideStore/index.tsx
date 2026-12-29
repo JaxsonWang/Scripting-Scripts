@@ -7,7 +7,6 @@ import {
   List,
   Navigation,
   NavigationStack,
-  Notification,
   Picker,
   ReorderableForEach,
   Script,
@@ -22,11 +21,12 @@ import { type AppRecord, type AppSort, shortDate, sortApps } from './model'
 import { DEFAULT_BACKGROUNDS, normalizeBackground } from './appearance'
 import { newLogDiagnostics } from './console-logs'
 import { LogDiagnosticsView } from './log-diagnostics'
-import { type Settings, type WidgetState, getSettings, readWidgetState, saveSettings } from './runtime'
+import { type Settings, type WidgetState, getSettings, lastWidgetError, readWidgetState, saveSettings } from './runtime'
 
 function SettingsView({ initialState }: { initialState: WidgetState }) {
   const [settings, setSettings] = useState(getSettings)
   const [state, setState] = useState(initialState)
+  const widgetError = settings.logBookmark && !state.error ? lastWidgetError(settings.logBookmark) : null
   function updateSettings(next: Settings) {
     saveSettings(next)
     setSettings(next)
@@ -132,6 +132,10 @@ function SettingsView({ initialState }: { initialState: WidgetState }) {
           {state.error && settings.logBookmark ? (
             <Text font="caption" foregroundStyle="systemOrange">
               {state.error}
+            </Text>
+          ) : widgetError ? (
+            <Text font="caption" foregroundStyle="secondaryLabel">
+              上次小组件读取：{widgetError}
             </Text>
           ) : null}
         </Section>
@@ -255,26 +259,6 @@ async function run() {
   const rawParam = (Widget.parameter ?? '').trim()
   const action = (Script.queryParameters.action ?? '').trim()
 
-  // 兼容旧组件参数和快捷指令链接，只更新日志倒计时
-  if (settings.logBookmark && (rawParam === 'scan' || rawParam === '扫描自签' || action === 'scan')) {
-    try {
-      await Script.requestAccess(['fileSystem'])
-      const state = await readWidgetState(settings)
-      Widget.reloadAll()
-      if (state.error || !state.snapshot) throw new Error(state.error ?? '未找到续签记录')
-      await Notification.schedule({ title: `${state.snapshot.app.name} 到期：${shortDate(state.snapshot.app.expiresAt)}`, silent: true })
-    } catch (error) {
-      await Notification.schedule({
-        title: '读取续签日志失败',
-        body: error instanceof Error ? error.message : String(error),
-        silent: true
-      })
-    } finally {
-      Script.exit()
-    }
-    return
-  }
-
   if (action === 'sidestore' || action === 'livecontainer') {
     const url = action === 'sidestore' ? settings.sideStoreURL : settings.liveContainerURL
     if (!(await Safari.openURL(url))) await Dialog.alert({ title: '打开失败', message: '请检查客户端 URL 设置' })
@@ -282,7 +266,14 @@ async function run() {
     return
   }
   await Script.requestAccess(['fileSystem'])
-  await Navigation.present({ element: <SettingsView initialState={await readWidgetState(settings)} /> })
+  const state = await readWidgetState(settings)
+  const refreshOnly = settings.logBookmark && (rawParam === 'scan' || rawParam === '扫描自签' || action === 'scan')
+  if (state.changed || refreshOnly) Widget.reloadAll()
+  if (!refreshOnly) {
+    await Navigation.present({ element: <SettingsView initialState={state} /> })
+  } else if (state.error) {
+    console.warn(state.error)
+  }
   Script.exit()
 }
 run()

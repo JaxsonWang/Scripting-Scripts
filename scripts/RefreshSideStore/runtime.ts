@@ -16,7 +16,7 @@ export type Settings = {
   tintWithProgress?: boolean
 }
 export type Snapshot = { app: AppRecord; readAt: number }
-export type WidgetState = { snapshot?: Snapshot; apps: AppRecord[]; stale: boolean; error?: string }
+export type WidgetState = { snapshot?: Snapshot; apps: AppRecord[]; stale: boolean; error?: string; changed: boolean }
 
 export function getSettings(): Settings {
   const saved = Storage.get<Partial<Settings>>('settings-v1')
@@ -37,13 +37,24 @@ export function saveSettings(settings: Settings) {
   if (!Storage.set('settings-v1', settings)) throw new Error('设置保存失败')
 }
 
+export function lastWidgetError(bookmark: string) {
+  return Storage.get<string>(`widget-read-error:${bookmark}`)
+}
+
+export function recordWidgetRead(bookmark: string, error?: string) {
+  if (lastWidgetError(bookmark) === (error ?? null)) return
+  const key = `widget-read-error:${bookmark}`
+  if (!error) Storage.remove(key)
+  else if (!Storage.set(key, error)) console.warn('未能保存小组件读取状态')
+}
+
 export async function readWidgetState(settings: Settings, options?: LogReadOptions): Promise<WidgetState> {
   if (!settings.logBookmark) {
-    return { apps: [], stale: true, error: '请先打开 RefreshSideStore，选择 ConsoleLogs 文件夹' }
+    return { apps: [], stale: true, changed: false, error: '请先打开 RefreshSideStore，选择 ConsoleLogs 文件夹' }
   }
-  const { apps, error } = await readConsoleLogs(settings.logBookmark, options)
+  const { apps, error, changed } = await readConsoleLogs(settings.logBookmark, options)
   const ordered = sortApps(apps, settings.appSort, settings.appOrder)
   const app = ordered[0]
   const snapshot = app ? { app, readAt: app.refreshedAt } : undefined
-  return { snapshot, apps: ordered, stale: Boolean(error), error }
+  return { snapshot, apps: ordered, stale: Boolean(error), error, changed }
 }

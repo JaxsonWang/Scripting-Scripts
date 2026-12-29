@@ -126,6 +126,7 @@ export async function readConsoleLogs(bookmark: string, { selectedPath, force, d
   const cached = Storage.get<LogCache>(key)
   const latest = new Map(cached?.events.map(event => [event.id, event]))
   const files: Record<string, string> = {}
+  let changed = false
   let error: string | undefined
   let directoryError = '日志目录暂不可用，请在 Scripting 中重试或重新授权'
   try {
@@ -190,7 +191,10 @@ export async function readConsoleLogs(bookmark: string, { selectedPath, force, d
           }
           for (const event of parsed) {
             const previous = latest.get(event.id)
-            if (!previous || event.at >= previous.at) latest.set(event.id, event)
+            if (!previous || event.at > previous.at || (event.at === previous.at && event.expiresAt !== previous.expiresAt)) {
+              latest.set(event.id, event)
+              changed = true
+            }
           }
         }
         files[name] = stamp
@@ -201,11 +205,15 @@ export async function readConsoleLogs(bookmark: string, { selectedPath, force, d
     }
     const events = [...latest.values()]
     directoryError = '日志结果未能保存，请在 Scripting 中重试'
-    if ((force || diagnostics || JSON.stringify(files) !== JSON.stringify(cached?.files)) && !Storage.set(key, { files, events })) {
+    const filesChanged =
+      !cached || Object.keys(files).length !== Object.keys(cached.files).length || Object.keys(files).some(name => files[name] !== cached.files[name])
+    if ((changed || filesChanged) && !Storage.set(key, { files, events })) {
       error = directoryError
+      changed = false
     }
   } catch {
     error = directoryError
+    changed = false
   }
   const apps: AppRecord[] = []
   for (const { id, at, expiresAt } of latest.values()) {
@@ -214,5 +222,5 @@ export async function readConsoleLogs(bookmark: string, { selectedPath, force, d
     apps.push({ name, bundleIdentifier: id, expiresAt, refreshedAt: at })
   }
   if (!apps.length && !error) error = '未找到已确认的续签记录，请在 SideStore 刷新全部后重新读取'
-  return { apps, error }
+  return { apps, error, changed }
 }
