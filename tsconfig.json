@@ -27,7 +27,8 @@
   "include": [
     "./dts/*.d.ts",
     "./dts/scripting.d.ts",
-    "scripts"
+    "scripts",
+    "skills"
   ],
   "exclude": [
     "scripts/挂历小组件/utils/lunar.js",

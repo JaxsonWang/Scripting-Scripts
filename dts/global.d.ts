@@ -1,6 +1,499 @@
 import { Color, ColorScheme, Size, VirtualNode, KeyboardType, Edge, Point, KeywordPoint, Visibility, ReadableStream, FunctionComponent, AppIntent, AppIntentProtocol, Cookie, MapCoordinate, MapRegion, MapPointsOfInterestSpec, MapStyleSpec } from "scripting"
 
 declare global {
+
+  /** An owned native audio/video sample. Dispose each sample after enqueue settles. */
+  interface MediaSample {
+    readonly mediaType: 'audio' | 'video'
+    readonly presentationTime: MediaTime
+    readonly decodeTime: MediaTime
+    readonly duration: MediaTime
+    readonly sampleCount: number
+    /** A drain/empty-edit marker with no media payload; timing may be nonnumeric. Preserve its position in the stream. */
+    readonly isMarker: boolean
+    readonly disposed: boolean
+    dispose(): void
+  }
+  /** Serialized raw sample reader. Main App, iOS 17+. */
+  class MediaSampleReader {
+    private constructor()
+    /** decoded defaults to true; false preserves original compressed packets. */
+    static create(asset: AVAsset, mediaType: 'audio' | 'video', options?: { decoded?: boolean; trackIndex?: number }): Promise<MediaSampleReader>
+    /** null only at successful end of stream. Only one read may be pending. */
+    copyNextSampleBuffer(): Promise<MediaSample | null>
+    dispose(): void
+  }
+  interface SampleBufferRenderer {
+    readonly id: string
+    readonly mediaType: 'audio' | 'video'
+    readonly status: 'unknown' | 'rendering' | 'failed' | 'disposed'
+    readonly error: string | null
+    /** Resolves when accepted by the native queue, not when presented. Maximum 8 pending samples, 64 MiB; 30-second timeout. */
+    enqueue(sample: MediaSample): Promise<void>
+    /** Cancels pending submissions and clears native queued data. */
+    flush(): Promise<void>
+    dispose(): void
+  }
+  /** Video rendering on a synchronizer clock; mount with SampleBufferView. */
+  class AVSampleBufferDisplayLayer implements SampleBufferRenderer {
+    constructor()
+    readonly id: string
+    readonly mediaType: 'video'
+    readonly status: SampleBufferRenderer['status']
+    readonly error: string | null
+    readonly requiresFlushToResumeDecoding: boolean
+    enqueue(sample: MediaSample): Promise<void>
+    flush(): Promise<void>
+    dispose(): void
+  }
+  /** Audio rendering on a synchronizer clock; uses the shared audio session. */
+  class AVSampleBufferAudioRenderer implements SampleBufferRenderer {
+    constructor()
+    readonly id: string
+    readonly mediaType: 'audio'
+    readonly status: SampleBufferRenderer['status']
+    readonly error: string | null
+    volume: number
+    muted: boolean
+    enqueue(sample: MediaSample): Promise<void>
+    flush(): Promise<void>
+    dispose(): void
+  }
+  /** One shared audio/video timeline. Attach renderers before enqueueing. */
+  class AVSampleBufferRenderSynchronizer {
+    constructor()
+    readonly rate: number
+    readonly currentTime: MediaTime
+    /** rate 0 pauses; finite positive rates play. Invalid media time preserves the current timeline. Optional hostTime anchors both numeric times. */
+    setRate(rate: number, time: MediaTime, hostTime?: MediaTime): void
+    addRenderer(renderer: AVSampleBufferDisplayLayer | AVSampleBufferAudioRenderer): void
+    /** Flushes before detaching. Detached renderers may be attached again. */
+    removeRenderer(renderer: AVSampleBufferDisplayLayer | AVSampleBufferAudioRenderer): Promise<void>
+    /** Stops the clock and disposes its attached renderers. */
+    dispose(): void
+  }
+
+  /** Audio graphs and native audio processing in main App scripts (iOS/iPadOS 17+). Individual options report system availability. */
+  namespace AVAudio {
+    type SampleType = 'float32' | 'float64' | 'int16' | 'int32'
+    type Samples = Float32Array | Float64Array | Int16Array | Int32Array
+    type SettingValue = string | number | boolean | Uint8Array | readonly SettingValue[] | { readonly [key: string]: SettingValue }
+    type Settings = Readonly<Record<string, SettingValue>>
+    type ErrorCode = 'invalidArgument' | 'permissionDenied' | 'ERR_PRO_REQUIRED' | 'notSupported' |
+      'wrongOwner' | 'disposed' | 'invalidated' | 'resourceBusy' | 'cancelled' | 'startFailed' |
+      'nativeError' | 'cleanupFailed' | 'queueOverflow' | 'formatMismatch' | 'needsRebuild'
+    interface Error extends globalThis.Error { code: ErrorCode; operation: string; nativeDomain?: string; nativeCode?: number; partialFilePath?: string }
+    interface Point3D { x: number; y: number; z: number }
+    interface VectorOrientation { forward: Point3D; up: Point3D }
+    interface AngularOrientation { yaw: number; pitch: number; roll: number }
+    interface ComponentDescription { type: number; subtype: number; manufacturer: number; flags?: number; flagsMask?: number }
+    interface Component extends ComponentDescription { name: string; manufacturerName: string; version: number; available: boolean; hasCustomView: boolean | null }
+    interface Parameter {
+      address: string; identifier: string; name: string; keyPath: string; minimum: number; maximum: number;
+      unit: number; unitName: string | null; flags: number; valueStrings: readonly string[] | null;
+      dependentParameters: readonly string[]
+    }
+    interface ParameterGroup { identifier: string; name: string; keyPath: string; children: readonly (ParameterGroup | Parameter)[] }
+    interface ParameterChange { address: string; value: number; hostTime: string; eventType: 'value' | 'touch' | 'release'; discontinuity: boolean }
+    interface ParameterEvent { address: string; value: number; sampleTime: number; rampDuration?: number }
+    interface EventStatistics { acceptedEvents: number; deliveredEvents: number; queuedEvents: number; droppedEvents: number; allocatedBytes: number; closed: boolean; failure: Error | null }
+  interface ParameterObserver { next(): Promise<readonly ParameterChange[] | null>; close(): Promise<void>; getStatistics(): Promise<EventStatistics> }
+    interface Preset { number: number; name: string }
+    interface Mixing {
+      volume?: number; pan?: number; position?: Point3D; renderingAlgorithm?: number; sourceMode?: number;
+      pointSourceInHeadMode?: number; obstruction?: number; occlusion?: number; reverbBlend?: number; rate?: number
+    }
+    interface MixingState extends Partial<Mixing> { supported: readonly (keyof Mixing)[] }
+    interface ConnectionPoint { node: AVAudioNode; bus: number }
+    interface StreamStatistics {
+      acceptedFrames: number; consumedFrames: number; queuedFrames: number; droppedFrames: number;
+      underflowFrames: number; insufficientRequests?: number; allocatedBytes: number; generation: number; ended: boolean; closed: boolean; failure: Error | null
+    }
+    interface ObservationOptions { maximumFrameCount?: number; slotCount?: number; overflow?: 'dropOldest' | 'latest' | 'error' }
+    interface ObservedPCM { buffer: AVAudioPCMBuffer; time: AVAudioTime | null; sequence: string; discontinuity: boolean; renderEpoch: number }
+    interface Observation { read(): Promise<ObservedPCM | null>; close(): Promise<void>; getStatistics(): Promise<StreamStatistics> }
+    interface PCMQueueOptions { format: AVAudioFormat; queueFrames?: number; maximumFrameCount?: number }
+    interface PCMQueue {
+      /** Returns accepted frames. Partial acceptance and a full queue are explicit. */
+      enqueue(buffer: AVAudioPCMBuffer): Promise<number>
+      end(): Promise<void>
+      drain(): Promise<void>
+      close(): Promise<void>
+      getStatistics(): Promise<StreamStatistics>
+    }
+    interface RenderResult { status: 'success' | 'insufficientDataFromInputNode' | 'cannotDoInCurrentContext' | 'error'; buffer: AVAudioPCMBuffer; sampleTime: number; renderEpoch: number }
+    interface ExportOptions {
+      filePath: string; settings: Settings; frameCount: number; tailFrames?: number; chunkFrames?: number;
+      overwrite?: boolean; partialFile?: 'remove' | 'keep'
+    }
+    interface ExportProgress { renderedFrames: number; totalFrames: number; writtenFrames: number }
+    interface ExportResult { filePath: string; frameCount: number; fileFormat: AVAudioFormat }
+    interface ExportTask { readonly finished: Promise<ExportResult>; getProgress(): Promise<ExportProgress>; cancel(): Promise<void> }
+    type PlaybackOutcome = { status: 'completed'; callbackType: AVAudioPlayerNode.CompletionType } |
+      { status: 'cancelled'; reason: 'stopped' | 'engineStopped' | 'reset' | 'replaced' | 'configurationChanged' | 'disposed' }
+    interface PlaybackTicket { readonly id: string; readonly finished: Promise<PlaybackOutcome>; getState(): Promise<'pending' | PlaybackOutcome> }
+    type SequencerEvent =
+      { type: 'note'; channel: number; note: number; velocity: number; duration: number } |
+      { type: 'controlChange'; channel: number; controller: number; value: number } |
+      { type: 'polyPressure'; channel: number; note: number; pressure: number } |
+      { type: 'programChange'; channel: number; program: number } |
+      { type: 'channelPressure'; channel: number; pressure: number } |
+      { type: 'pitchBend'; channel: number; value: number } |
+      { type: 'extendedNote'; note: number; velocity: number; instrumentID: number; groupID: number; duration: number } |
+      { type: 'sysex'; data: Uint8Array } |
+      { type: 'extendedTempo'; bpm: number } |
+      { type: 'meta'; metaType: number; data: Uint8Array } |
+      { type: 'parameter'; parameterID: number; scope: number; element: number; value: number } |
+      { type: 'preset'; scope: number; element: number; propertyListData: Uint8Array } |
+      { type: 'user'; data: Uint8Array }
+    interface TimedEvent { beat: number; event: SequencerEvent }
+  /** Native enumeration exposes metadata for opaque payload events. Full user data is delivered by observeUserEvents. */
+  type SequencerEventInfo = Exclude<SequencerEvent, { type: 'sysex' | 'meta' | 'user' }> |
+    { type: 'sysex'; sizeInBytes: number } | { type: 'meta'; metaType: number } | { type: 'user'; sizeInBytes: number }
+  interface EnumeratedEvent { beat: number; event: SequencerEventInfo }
+    interface TrackState {
+      lengthInBeats: number; lengthInSeconds: number; offsetTime: number; timeResolution: number;
+      muted: boolean; soloed: boolean; loopEnabled: boolean; loopStart: number; loopDuration: number; numberOfLoops: number;
+      destination: AVAudioUnit | null; usesAutomatedParameters: boolean
+    }
+  }
+
+  class AVAudioChannelLayout {
+    constructor(options: { tag: number } | { bitmap: number } | { descriptions: readonly { label: number; flags: number; coordinates: readonly [number, number, number] }[] })
+    readonly channelCount: number
+    /** A copied native AudioChannelLayout, including variable-length channel descriptions. */
+    copyData(): Uint8Array
+  }
+
+  class AVAudioFormat {
+    constructor(options: { sampleRate: number; channelCount?: number; channelLayout?: AVAudioChannelLayout; sampleType?: AVAudio.SampleType; interleaved?: boolean } | { settings: AVAudio.Settings })
+    readonly sampleRate: number
+    readonly channelCount: number
+    readonly sampleType: AVAudio.SampleType | null
+    readonly interleaved: boolean
+    readonly isStandard: boolean
+    readonly channelLayout: AVAudioChannelLayout | null
+    readonly settings: AVAudio.Settings
+    equals(other: AVAudioFormat): boolean
+    copyStreamDescription(): Uint8Array
+  }
+
+  class AVAudioTime {
+    constructor(options: { hostTime: string; sampleTime?: number; sampleRate?: number } | { sampleTime: number; sampleRate: number; hostTime?: string })
+    readonly hostTime: string | null
+    readonly sampleTime: number | null
+    readonly sampleRate: number
+    static hostTimeForSeconds(seconds: number): string
+    static secondsForHostTime(hostTime: string): number
+    extrapolate(anchor: AVAudioTime): AVAudioTime | null
+  }
+
+  class AVAudioPCMBuffer {
+    private constructor()
+    static allocate(format: AVAudioFormat, frameCapacity: number): Promise<AVAudioPCMBuffer>
+    /** Planar: one typed array per channel. Interleaved: one array of frame-major samples. */
+    static fromChannels(channels: readonly AVAudio.Samples[], format: AVAudioFormat): Promise<AVAudioPCMBuffer>
+    static fromInterleaved(samples: AVAudio.Samples, format: AVAudioFormat): Promise<AVAudioPCMBuffer>
+    readonly format: AVAudioFormat
+    readonly frameCapacity: number
+    readonly frameLength: number
+    setFrameLength(frames: number): Promise<void>
+    copyChannels(): Promise<readonly AVAudio.Samples[]>
+    copyInterleaved(): Promise<AVAudio.Samples>
+    copy(): Promise<AVAudioPCMBuffer>
+    dispose(): Promise<void>
+  }
+
+  class AVAudioCompressedBuffer {
+    private constructor()
+    static create(options: { format: AVAudioFormat; packetCapacity: number; maximumPacketSize: number; data?: Uint8Array; packetDescriptions?: readonly { startOffset: number; variableFramesInPacket: number; dataByteSize: number }[]; packetCount?: number }): Promise<AVAudioCompressedBuffer>
+    readonly format: AVAudioFormat
+    readonly packetCapacity: number
+    readonly packetCount: number
+    readonly byteCapacity: number
+    readonly byteLength: number
+    readonly maximumPacketSize: number
+    copyData(): Promise<Uint8Array>
+    getPacketDescriptions(): Promise<readonly { startOffset: number; variableFramesInPacket: number; dataByteSize: number }[]>
+    dispose(): Promise<void>
+  }
+
+  class AVAudioFile {
+    private constructor()
+    static openForReading(path: string, options?: { sampleType?: AVAudio.SampleType; interleaved?: boolean }): Promise<AVAudioFile>
+    static openForWriting(path: string, settings: AVAudio.Settings, options?: { sampleType?: AVAudio.SampleType; interleaved?: boolean; overwrite?: boolean }): Promise<AVAudioFile>
+    readonly processingFormat: AVAudioFormat
+    readonly fileFormat: AVAudioFormat
+    getState(): Promise<{ length: number; framePosition: number; mode: 'read' | 'write'; closed: boolean }>
+    read(frameCount: number): Promise<AVAudioPCMBuffer>
+    write(buffer: AVAudioPCMBuffer): Promise<void>
+    seek(framePosition: number): Promise<void>
+    close(): Promise<void>
+  }
+
+  namespace AVAudioConverter {
+    interface Configuration { bitRate?: number; bitRateStrategy?: string; sampleRateConverterQuality?: number; sampleRateConverterAlgorithm?: string; primeMethod?: 'pre' | 'normal' | 'none'; primeInfo?: { leadingFrames: number; trailingFrames: number }; magicCookie?: Uint8Array | null; audioSyncPacketFrequency?: number; contentSource?: number; dynamicRangeControlConfiguration?: number; channelMap?: readonly number[]; downmix?: boolean; dither?: boolean }
+    interface Input { buffer: AVAudioPCMBuffer | AVAudioCompressedBuffer; endOfStream?: boolean }
+    interface Result { status: 'haveData' | 'inputRanDry' | 'endOfStream' | 'error'; buffer: AVAudioPCMBuffer | AVAudioCompressedBuffer }
+  }
+  class AVAudioConverter {
+    private constructor()
+    static create(input: AVAudioFormat, output: AVAudioFormat, options?: AVAudioConverter.Configuration): Promise<AVAudioConverter>
+    readonly inputFormat: AVAudioFormat
+    readonly outputFormat: AVAudioFormat
+    getConfiguration(): Promise<AVAudioConverter.Configuration & { availableEncodeBitRates: readonly number[] | null; applicableEncodeBitRates: readonly number[] | null; availableEncodeSampleRates: readonly number[] | null; applicableEncodeSampleRates: readonly number[] | null; availableEncodeChannelLayoutTags: readonly number[] | null; maximumOutputPacketSize: number; primeInfo: { leadingFrames: number; trailingFrames: number } }>
+    configure(options: AVAudioConverter.Configuration): Promise<void>
+    /** A bounded conversion step; outputCapacity means PCM frames or compressed packets. Unrequested inputs remain queued for later calls. */
+    convert(inputs: readonly AVAudioConverter.Input[], outputCapacity: number): Promise<AVAudioConverter.Result>
+    reset(): Promise<void>
+    dispose(): Promise<void>
+  }
+
+  namespace AVAudioEngine {
+    type State = 'stopped' | 'prepared' | 'running' | 'paused' | 'interrupted' | 'needsRebuild' | 'disposed'
+    interface Snapshot { state: State; isRunning: boolean; graphRevision: number; renderEpoch: number; manualMode: 'offline' | 'realtime' | null; manualSampleTime: number | null; pendingOperations: number }
+    interface Capabilities { host: string; engine: boolean; deviceInput: boolean; deviceOutput: boolean; manualOffline: boolean; manualRealtime: boolean; audioUnitHosting: boolean; audioUnitUI: boolean; realtimeSafeNativeBlocks: boolean; limits: { channelBytes: number; channelObjects: number; pendingOperations: number; pendingTickets: number; streamBytes: number; copyBytes: number }; unavailableReasons: Readonly<Record<string, string>> }
+    interface Event { type: 'state' | 'configurationChanged' | 'interruption' | 'mediaServicesReset' | 'error'; state: Snapshot; error?: AVAudio.Error; shouldResume?: boolean }
+  }
+  class AVAudioEngine {
+    private constructor()
+    static capabilities(): Promise<AVAudioEngine.Capabilities>
+    static create(): Promise<AVAudioEngine>
+    getState(): Promise<AVAudioEngine.Snapshot>
+    getInputNode(): Promise<AVAudioInputNode>
+    getOutputNode(): Promise<AVAudioOutputNode>
+    getMainMixerNode(): Promise<AVAudioMixerNode>
+    getAttachedNodes(): Promise<readonly AVAudioNode[]>
+    attach(node: AVAudioNode): Promise<void>
+    detach(node: AVAudioNode): Promise<void>
+    connect(source: AVAudioNode, destination: AVAudioNode, options?: { fromBus?: number; toBus?: number; format?: AVAudioFormat | null }): Promise<void>
+    connectMany(source: AVAudioNode, destinations: readonly AVAudio.ConnectionPoint[], options?: { fromBus?: number; format?: AVAudioFormat | null }): Promise<void>
+    disconnectInput(node: AVAudioNode, bus?: number): Promise<void>
+    disconnectOutput(node: AVAudioNode, bus?: number): Promise<void>
+    getInputConnection(node: AVAudioNode, bus: number): Promise<AVAudio.ConnectionPoint | null>
+    getOutputConnections(node: AVAudioNode, bus: number): Promise<readonly AVAudio.ConnectionPoint[]>
+    prepare(): Promise<void>
+    start(): Promise<void>
+    pause(): Promise<void>
+    stop(): Promise<void>
+    reset(): Promise<void>
+    dispose(): Promise<void>
+    enableManualRendering(options: { mode: 'offline' | 'realtime'; format: AVAudioFormat; maximumFrameCount: number }): Promise<void>
+    disableManualRendering(): Promise<void>
+    renderOffline(frameCount: number): Promise<AVAudio.RenderResult>
+    getManualRenderer(): Promise<AVAudioManualRenderer>
+    setManualInput(options: AVAudio.PCMQueueOptions & { underflow?: 'silence' | 'insufficientData' }): Promise<AVAudioManualInput>
+    exportAudio(options: AVAudio.ExportOptions): Promise<AVAudio.ExportTask>
+    onEvent(listener: (event: AVAudioEngine.Event) => void): () => void
+    /** MIDI routes are separate from audio connections. */
+    connectMIDI(source: AVAudioNode, destinations: readonly AVAudioNode[], options?: { format?: AVAudioFormat }): Promise<void>
+    disconnectMIDI(source: AVAudioNode, destinations?: readonly AVAudioNode[]): Promise<void>
+  }
+
+  class AVAudioNode {
+    protected constructor()
+    readonly id: string
+    readonly kind: string
+    readonly builtin: boolean
+    getState(): Promise<{ attached: boolean; invalidated: boolean; inputBusCount: number; outputBusCount: number; latency: number; outputPresentationLatency: number }>
+    getInputFormat(bus: number): Promise<AVAudioFormat>
+    getOutputFormat(bus: number): Promise<AVAudioFormat>
+    getInputBusName(bus: number): Promise<string | null>
+    getOutputBusName(bus: number): Promise<string | null>
+    getLastRenderTime(): Promise<AVAudioTime | null>
+    getMixing(): Promise<AVAudio.MixingState>
+    setMixing(properties: AVAudio.Mixing): Promise<void>
+    installTap(options: AVAudio.ObservationOptions & { bus?: number; format?: AVAudioFormat }): Promise<AVAudio.Observation>
+    removeTap(bus?: number): Promise<void>
+    reset(): Promise<void>
+    dispose(): Promise<void>
+  }
+
+  namespace AVAudioPlayerNode {
+    type CompletionType = 'dataConsumed' | 'dataRendered' | 'dataPlayedBack'
+    interface ScheduleOptions { at?: AVAudioTime; completionType?: CompletionType; loops?: boolean; interrupts?: boolean; interruptsAtLoop?: boolean }
+  }
+  class AVAudioPlayerNode extends AVAudioNode {
+    static create(): Promise<AVAudioPlayerNode>
+    scheduleBuffer(buffer: AVAudioPCMBuffer, options?: AVAudioPlayerNode.ScheduleOptions): Promise<AVAudio.PlaybackTicket>
+    scheduleFile(file: AVAudioFile, options?: Pick<AVAudioPlayerNode.ScheduleOptions, 'at' | 'completionType'>): Promise<AVAudio.PlaybackTicket>
+    scheduleSegment(file: AVAudioFile, options: Pick<AVAudioPlayerNode.ScheduleOptions, 'at' | 'completionType'> & { startingFrame: number; frameCount: number }): Promise<AVAudio.PlaybackTicket>
+    prepare(frameCount: number): Promise<void>
+    play(at?: AVAudioTime): Promise<void>
+    pause(): Promise<void>
+    stop(): Promise<void>
+    isPlaying(): Promise<boolean>
+    getPlayerTime(nodeTime: AVAudioTime): Promise<AVAudioTime | null>
+    getNodeTime(playerTime: AVAudioTime): Promise<AVAudioTime | null>
+  }
+
+  class AVAudioMixerNode extends AVAudioNode { static create(): Promise<AVAudioMixerNode>; setOutputVolume(volume: number): Promise<void>; getOutputVolume(): Promise<number>; getNextAvailableInputBus(): Promise<number> }
+  namespace AVAudioInputNode {
+    interface VoiceProcessing { enabled?: boolean; bypassed?: boolean; automaticGainControl?: boolean; inputMuted?: boolean; ducking?: { advanced: boolean; level: 'default' | 'minimum' | 'medium' | 'maximum' } }
+  }
+  class AVAudioInputNode extends AVAudioNode {
+    getVoiceProcessing(): Promise<Required<AVAudioInputNode.VoiceProcessing>>
+    configureVoiceProcessing(configuration: AVAudioInputNode.VoiceProcessing): Promise<void>
+    setSpeechActivityHandler(handler: ((event: 'started' | 'ended') => void) | null): Promise<void>
+  }
+  class AVAudioOutputNode extends AVAudioNode { getVoiceProcessingEnabled(): Promise<boolean> }
+  class AVAudioSourceNode extends AVAudioNode implements AVAudio.PCMQueue {
+    static create(options: AVAudio.PCMQueueOptions): Promise<AVAudioSourceNode>
+    enqueue(buffer: AVAudioPCMBuffer): Promise<number>
+    end(): Promise<void>
+    drain(): Promise<void>
+    close(): Promise<void>
+    getStatistics(): Promise<AVAudio.StreamStatistics>
+  }
+  class AVAudioSinkNode extends AVAudioNode {
+    static create(options: AVAudio.ObservationOptions & { format: AVAudioFormat }): Promise<AVAudioSinkNode>
+    read(): Promise<AVAudio.ObservedPCM | null>
+    close(): Promise<void>
+    getStatistics(): Promise<AVAudio.StreamStatistics>
+  }
+  class AVAudioManualInput implements AVAudio.PCMQueue {
+    private constructor()
+    enqueue(buffer: AVAudioPCMBuffer): Promise<number>
+    end(): Promise<void>
+    drain(): Promise<void>
+    close(): Promise<void>
+    getStatistics(): Promise<AVAudio.StreamStatistics>
+  }
+  class AVAudioManualRenderer {
+    private constructor()
+    render(frameCount: number): Promise<AVAudio.RenderResult>
+    dispose(): Promise<void>
+  }
+
+  class AVAudioUnit extends AVAudioNode {
+    static findComponents(filter?: Partial<AVAudio.ComponentDescription>): Promise<readonly AVAudio.Component[]>
+    static instantiate(description: AVAudio.ComponentDescription, options?: { outOfProcess?: boolean }): Promise<AVAudioUnit>
+    getBypass(): Promise<boolean>
+    setBypass(bypass: boolean): Promise<void>
+    getComponent(): Promise<AVAudio.Component>
+    getParameterTree(): Promise<AVAudio.ParameterGroup | null>
+    getParameterValues(addresses?: readonly string[]): Promise<readonly { address: string; value: number }[]>
+    setParameterValues(values: readonly { address: string; value: number }[]): Promise<void>
+    getParameterString(address: string, value?: number): Promise<string>
+    getParameterValue(address: string, text: string): Promise<number>
+    scheduleParameterEvents(events: readonly AVAudio.ParameterEvent[]): Promise<void>
+    /** Collects plugin-emitted native automation value/touch/release events. Ordinary value assignment need not emit these events; read current values with getParameterValues. */
+    observeParameters(options?: { queueSize?: number }): Promise<AVAudio.ParameterObserver>
+    getFactoryPresets(): Promise<readonly AVAudio.Preset[]>
+    getUserPresets(): Promise<readonly AVAudio.Preset[]>
+    setCurrentPreset(preset: AVAudio.Preset): Promise<void>
+    getCurrentPreset(): Promise<AVAudio.Preset | null>
+    saveUserPreset(preset: AVAudio.Preset): Promise<void>
+    deleteUserPreset(number: number): Promise<void>
+    /** Binary property-list encoding preserves native Data and integer values. */
+    getStateData(options?: { forDocument?: boolean }): Promise<Uint8Array>
+    setStateData(data: Uint8Array, options?: { forDocument?: boolean }): Promise<void>
+    loadPreset(path: string): Promise<void>
+    getBusState(): Promise<{ inputs: readonly { name: string | null; format: AVAudioFormat; enabled: boolean; maximumChannelCount: number }[]; outputs: readonly { name: string | null; format: AVAudioFormat; enabled: boolean; maximumChannelCount: number }[]; latency: number; tailTime: number; renderingOffline: boolean; renderResourcesAllocated: boolean }>
+    requestView(): Promise<AVAudioUnitViewController | null>
+  }
+  class AVAudioUnitViewController { private constructor(); readonly id: string; dispose(): Promise<void> }
+
+  class AVAudioUnitEffect extends AVAudioUnit {
+    static createEffect(description: AVAudio.ComponentDescription): Promise<AVAudioUnitEffect>
+    setBypass(bypass: boolean): Promise<void>
+    getBypass(): Promise<boolean>
+  }
+  class AVAudioUnitGenerator extends AVAudioUnit {
+    static createGenerator(description: AVAudio.ComponentDescription): Promise<AVAudioUnitGenerator>
+    setBypass(bypass: boolean): Promise<void>
+    getBypass(): Promise<boolean>
+  }
+  class AVAudioUnitTimeEffect extends AVAudioUnit {
+    static createTimeEffect(description: AVAudio.ComponentDescription): Promise<AVAudioUnitTimeEffect>
+    setBypass(bypass: boolean): Promise<void>
+    getBypass(): Promise<boolean>
+  }
+
+  class AVAudioUnitEQ extends AVAudioUnitEffect {
+    static create(options?: { numberOfBands?: number }): Promise<AVAudioUnitEQ>
+    getEQ(): Promise<{ globalGain: number; bands: readonly AVAudioUnitEQ.Band[] }>
+    setGlobalGain(decibels: number): Promise<void>
+    configureBand(index: number, properties: Partial<AVAudioUnitEQ.Band>): Promise<void>
+  }
+  namespace AVAudioUnitEQ { interface Band { filterType: 'parametric' | 'lowPass' | 'highPass' | 'resonantLowPass' | 'resonantHighPass' | 'bandPass' | 'bandStop' | 'lowShelf' | 'highShelf' | 'resonantLowShelf' | 'resonantHighShelf'; frequency: number; bandwidth: number; gain: number; bypass: boolean } }
+  class AVAudioUnitReverb extends AVAudioUnitEffect { static create(): Promise<AVAudioUnitReverb>; loadFactoryPreset(preset: 'smallRoom' | 'mediumRoom' | 'largeRoom' | 'mediumHall' | 'largeHall' | 'plate' | 'mediumChamber' | 'largeChamber' | 'cathedral' | 'largeRoom2' | 'mediumHall2' | 'mediumHall3' | 'largeHall2'): Promise<void>; configure(properties: { wetDryMix?: number; bypass?: boolean }): Promise<void> }
+  class AVAudioUnitDelay extends AVAudioUnitEffect { static create(): Promise<AVAudioUnitDelay>; configure(properties: { delayTime?: number; feedback?: number; lowPassCutoff?: number; wetDryMix?: number; bypass?: boolean }): Promise<void> }
+  class AVAudioUnitDistortion extends AVAudioUnitEffect { static create(): Promise<AVAudioUnitDistortion>; loadFactoryPreset(preset: number): Promise<void>; configure(properties: { preGain?: number; wetDryMix?: number; bypass?: boolean }): Promise<void> }
+  class AVAudioUnitTimePitch extends AVAudioUnitTimeEffect { static create(): Promise<AVAudioUnitTimePitch>; configure(properties: { rate?: number; pitch?: number; overlap?: number; bypass?: boolean }): Promise<void> }
+  class AVAudioUnitVarispeed extends AVAudioUnitTimeEffect { static create(): Promise<AVAudioUnitVarispeed>; configure(properties: { rate?: number; bypass?: boolean }): Promise<void> }
+
+  class AVAudioUnitMIDIInstrument extends AVAudioUnit {
+    static create(description: AVAudio.ComponentDescription): Promise<AVAudioUnitMIDIInstrument>
+    startNote(note: number, velocity: number, channel?: number): Promise<void>
+    stopNote(note: number, channel?: number): Promise<void>
+    sendController(controller: number, value: number, channel?: number): Promise<void>
+    sendProgramChange(program: number, options?: { bankMSB?: number; bankLSB?: number; channel?: number }): Promise<void>
+    sendPitchBend(value: number, channel?: number): Promise<void>
+    sendPressure(value: number, options?: { note?: number; channel?: number }): Promise<void>
+    sendMIDIEvent(status: number, data1: number, data2?: number): Promise<void>
+    sendSysEx(data: Uint8Array): Promise<void>
+    sendUMP(words: Uint32Array): Promise<void>
+    scheduleMIDI(data: Uint8Array, options: { sampleTime: number; cable?: number }): Promise<void>
+    scheduleUMP(words: Uint32Array, options: { sampleTime: number; cable?: number }): Promise<void>
+    allNotesOff(channel?: number): Promise<void>
+  }
+  class AVAudioUnitSampler extends AVAudioUnitMIDIInstrument {
+    static create(): Promise<AVAudioUnitSampler>
+    loadSoundBank(path: string, options: { program: number; bankMSB: number; bankLSB: number }): Promise<void>
+    loadInstrument(path: string): Promise<void>
+    loadAudioFiles(paths: readonly string[]): Promise<void>
+  }
+
+  class AVAudioSequencer {
+    private constructor()
+    static create(engine?: AVAudioEngine): Promise<AVAudioSequencer>
+    load(path: string, options?: { preserveTracks?: boolean }): Promise<void>
+    loadData(data: Uint8Array, options?: { preserveTracks?: boolean }): Promise<void>
+    exportData(options?: { timeResolution?: number }): Promise<Uint8Array>
+    write(path: string, options?: { timeResolution?: number; overwrite?: boolean }): Promise<void>
+    getTracks(): Promise<readonly AVMusicTrack[]>
+    getTempoTrack(): Promise<AVMusicTrack>
+    getUserInfoData(): Promise<Uint8Array>
+    reverseEvents(): Promise<void>
+    observeUserEvents(options?: { queueSize?: number }): Promise<{ read(): Promise<readonly { track: AVMusicTrack; beat: number; data: Uint8Array; sequence: string; discontinuity: boolean }[] | null>; close(): Promise<void>; getStatistics(): Promise<AVAudio.EventStatistics> }>
+    createTrack(): Promise<AVMusicTrack>
+    removeTrack(track: AVMusicTrack): Promise<void>
+    getState(): Promise<{ isPlaying: boolean; currentPositionInBeats: number; currentPositionInSeconds: number; rate: number; hostTime: string }>
+    prepareToPlay(): Promise<void>
+    start(): Promise<void>
+    stop(): Promise<void>
+    setPosition(options: { beats: number } | { seconds: number }): Promise<void>
+    setRate(rate: number): Promise<void>
+    secondsForBeats(beats: number): Promise<number>
+    beatsForSeconds(seconds: number): Promise<number>
+    hostTimeForBeats(beats: number): Promise<string>
+    beatsForHostTime(hostTime: string): Promise<number>
+    dispose(): Promise<void>
+  }
+  class AVMusicTrack {
+    private constructor()
+    readonly id: string
+    getState(): Promise<AVAudio.TrackState>
+    configure(properties: Partial<Omit<AVAudio.TrackState, 'lengthInSeconds' | 'timeResolution'>>): Promise<void>
+    addEvents(events: readonly AVAudio.TimedEvent[]): Promise<void>
+    getEvents(range?: { startBeat: number; endBeat: number }): Promise<readonly AVAudio.EnumeratedEvent[]>
+    clear(range: { startBeat: number; endBeat: number }): Promise<void>
+    cut(range: { startBeat: number; endBeat: number }): Promise<void>
+    move(range: { startBeat: number; endBeat: number; byBeats: number }): Promise<void>
+    copyEvents(source: AVMusicTrack, options: { startBeat: number; endBeat: number; insertAtBeat: number; mode?: 'copy' | 'merge' }): Promise<void>
+  }
+
+  namespace AVAudioEnvironmentNode {
+    interface Configuration { listenerPosition?: AVAudio.Point3D; listenerVectorOrientation?: AVAudio.VectorOrientation; listenerAngularOrientation?: AVAudio.AngularOrientation; outputType?: number; outputVolume?: number; distanceAttenuation?: { model?: 'exponential' | 'inverse' | 'linear'; referenceDistance?: number; maximumDistance?: number; rolloffFactor?: number }; reverb?: { enabled?: boolean; level?: number; filter?: { frequency?: number; bandwidth?: number; gain?: number } } }
+  }
+  class AVAudioEnvironmentNode extends AVAudioNode {
+    static create(): Promise<AVAudioEnvironmentNode>
+    getConfiguration(): Promise<AVAudioEnvironmentNode.Configuration & { applicableRenderingAlgorithms: readonly number[]; nextAvailableInputBus: number }>
+    configure(properties: AVAudioEnvironmentNode.Configuration): Promise<void>
+    loadReverbPreset(preset: number): Promise<void>
+  }
+
   /** iOS/iPadOS 27+ screen capture in a live main App script. The system picker authorizes shared content. */
   namespace ScreenCapture {
     const isSupported: boolean
@@ -182,6 +675,8 @@ declare global {
     readonly hasImage: boolean
     readonly disposed: boolean
     toImage(options?: ScreenCaptureImageOptions): Promise<UIImage>
+    /** Independently retains a complete native sample for timestamped playback. iOS 27+. */
+    toMediaSample(): MediaSample
     copyPixelPlanes(): Promise<readonly ScreenCapturePixelPlane[]>
     dispose(): void
   }
@@ -293,105 +788,6 @@ declare global {
     /** timeout is in milliseconds, 100...60000 (default 10000). */
     resolve(service: BonjourService, options?: {timeout?: number; includePeerToPeer?: boolean}): Promise<BonjourResolvedService>
   }
-
-  /** App-only global control of Scripting's VPN. No import is required. */
-  interface VPNState {
-    status: "invalid" | "disconnected" | "connecting" | "connected" | "reasserting" | "disconnecting" | "unknown"
-    active: boolean
-    selectedConfigurationId: string | null
-    selectedConfigurationName: string | null
-    providerBundleId: string | null
-    effectiveConfigurationId: string | null
-    operation: "starting" | "stopping" | null
-    problem: string | null
-  }
-  interface VPNLocalDevState {
-    enabled: boolean
-    active: boolean
-    vpnStatus: VPNState["status"]
-    effectiveStatus: "unavailable" | "inactive" | "pending" | "active" | "error"
-    addresses: string[]
-    resolvedAddresses: string[]
-    effectiveAddresses: string[]
-    expectedState: string
-    profileId: string | null
-    problem: string | null
-  }
-  interface VPNLocalDevAPI {
-    getState(): Promise<VPNLocalDevState>
-    setEnabled(enabled: boolean, options?: {expectedState?: string}): Promise<VPNLocalDevState>
-    /** Requires LocalDevVPN permission, a reachable reflected IPv4 address, and a pairing PSK. Uses the system route, including external VPNs; no Scripting VPN start is required. */
-    openRSDTunnel(options: {host: string; port: number; preSharedKey: Data | Uint8Array | ArrayBuffer; identity?: string; mtu?: number; timeout?: number}): Promise<VPNRSDTunnel>
-    /** Acquires an independent handle to the App's ready native tunnel, without pairing secrets. null when none is ready. */
-    attachRSDTunnel(): Promise<VPNRSDTunnel | null>
-    /** Cancels this context's pending open/attach and waits for native cleanup. Does not close an established tunnel. */
-    cancelRSDTunnelOpening(): Promise<void>
-  }
-  interface VPNRSDDiagnostic {
-    code: string
-    stage: string
-    nativeDomain: string
-    nativeCode: number
-    networkErrorCategory?: "tls" | "posix" | "dns" | "other"
-    networkErrorCode?: number
-  }
-  interface VPNRSDState {
-    id: string
-    state: "open" | "failed" | "closed"
-    problem: string | null
-    closedReason: string | null
-    /** First terminal failure, retained even after explicit cleanup. null for an ordinary close. */
-    terminalError: VPNRSDDiagnostic | null
-    clientAddress: string
-    serverAddress: string
-    mtu: number
-    rsdPort: number
-    connectionCount: number
-    bufferedReceiveBytes: number
-    bufferedWriteBytes: number
-  }
-  interface VPNRSDService {
-    readonly name: string
-    readonly port: number
-    readonly usesRemoteXPC: boolean
-    readonly entitlement: string | null
-  }
-  interface VPNRSDTunnel {
-    getState(): Promise<VPNRSDState>
-    /** Opens an independent TCP stream. At most four connections across all handles sharing this native tunnel. */
-    connect(options: ({port: number; serviceName?: never} | {serviceName: string; port?: never}) & {timeout?: number}): Promise<VPNRSDConnection>
-    /** Cached per native tunnel. Explicit refresh replaces the cached directory. Deadline in ms, 1-300000; default 30000. */
-    listServices(options?: {refresh?: boolean; timeout?: number}): Promise<VPNRSDService[]>
-    /** Resolves an exact advertised name; does not connect or run a service-specific handshake. */
-    resolveService(options: {serviceName: string; timeout?: number}): Promise<VPNRSDService>
-    /** Closes this handle's connections to port, including opens already pending when the close is applied. */
-    closeConnections(options: {port: number}): Promise<void>
-    /** Closes this handle and its connections. Other handles remain active; the last release reclaims the native tunnel. */
-    close(): Promise<void>
-  }
-  interface VPNRSDConnection {
-    /** Reads 1â€“16384 bytes per call; null means peer EOF. Only one pending read. */
-    read(maximum?: number): Promise<Uint8Array | null>
-    /** Writes at most 16384 bytes per call. Only one pending write. */
-    write(bytes: Data | Uint8Array | ArrayBuffer): Promise<void>
-    /** Native Data chunk, or null for peer EOF. Shares read's pending slot and 1-16384 byte limit. */
-    readData(maximum?: number): Promise<Data | null>
-    /** Snapshots native Data at admission. Shares write's pending slot and 16384 byte limit. */
-    writeData(bytes: Data): Promise<void>
-    /** Sends TCP FIN while retaining the readable side. */
-    end(): Promise<void>
-    close(): Promise<void>
-  }
-  interface VPNAPI {
-    getState(): Promise<VPNState>
-    /** Completes when this App's tunnel is connected. Does not imply payload success. */
-    start(): Promise<VPNState>
-    /** Completes when this App's tunnel is disconnected; saved local-device intent remains. */
-    stop(): Promise<VPNState>
-    readonly localDevVPN: VPNLocalDevAPI
-  }
-  const VPN: VPNAPI
-
   type Without<T, U> = {
     [P in Exclude<keyof T, keyof U>]?: never
   }
@@ -446,16 +842,19 @@ declare global {
   /** Public main-App script services and same-script entry/extension requests. Global; no import required. */
   namespace ScriptSession {
     type Value = null | boolean | number | string | Value[] | { [key: string]: Value }
-    interface ServiceRequest {
+    interface RequestInfo {
       readonly id: string
+      /** Immediate caller. Empty env means an older extension did not supply it. Not an authorization token. */
       readonly caller: { readonly name: string; readonly env: string }
+      readonly source: "scriptSessionCall" | "scriptSessionRequest"
     }
+    interface ServiceRequest extends RequestInfo {}
     /** One public serial handler per script. Duplicate registration throws; replies keep the script alive. */
     function serve(handler: (message: Value, request: ServiceRequest) => Value | void | Promise<Value | void>): string
     /** Main-App JS only. Reuses a server or starts index.tsx once, waiting up to 10 seconds for serve. Total timeout defaults to 30000 ms, range 100...300000. */
     function call<T extends Value = Value>(options: { name: string; message: Value; timeout?: number }): Promise<T>
-    /** Registers only from the main App index/home_screen. Returns a fresh ID; persist it for other entries. */
-    function register(handler: (message: Value) => Value | void | Promise<Value | void>): string
+    /** Registers only from the main App index/home_screen/camera_control. Returns a fresh ID; persist it for other entries. */
+    function register(handler: (message: Value, request: RequestInfo) => Value | void | Promise<Value | void>): string
     /** No autolaunch, wake or keep-alive. 64 KiB JSON; timeout defaults to 10000 ms, range 100...30000, including sleep. */
     function request<T extends Value = Value>(sessionID: string, message: Value, options?: { timeout?: number }): Promise<T>
     /** Only the registering context can unregister. Script exit also closes the session. */
@@ -473,19 +872,6 @@ declare global {
     const appVersion: string
     /** Scripting host App build number (CFBundleVersion), preserved as a string; empty if unavailable. */
     const appBuildNumber: string
-    /** System default-path information, not a probe of Internet or server reachability. */
-    type NetworkState = {
-      status: "satisfied" | "unsatisfied" | "requiresConnection" | "unknown"
-      interfaces: ("wifi" | "cellular" | "wiredEthernet" | "loopback" | "other")[]
-      isExpensive: boolean
-      isConstrained: boolean
-    }
-    /** Waits for the first real system path (up to 10 seconds). Main-app scripts only. No import required. */
-    function getNetworkState(): Promise<NetworkState>
-    /** Adds a listener with an asynchronous initial snapshot, then distinct changes. Duplicate functions are ignored. */
-    function addNetworkChangeListener(listener: (state: NetworkState) => void): void
-    /** Removes a listener, or all network listeners when omitted. Also cleaned up on script exit. */
-    function removeNetworkChangeListener(listener?: (state: NetworkState) => void): void
     /**
      * A type that represents the orientation of the device.
      */
@@ -7605,14 +7991,14 @@ If the eventâ€™s calendar does not support availability settings, this propertyâ
 
     convertScale(newTimescale: number, method: MediaTimeRoundingMethod): MediaTime
     getSeconds(): number
-    minus(other: MediaItem): MediaItem
-    plus(other: MediaItem): MediaItem
-    lt(other: MediaItem): boolean
-    gt(other: MediaItem): boolean
-    lte(other: MediaItem): boolean
-    gte(other: MediaItem): boolean
-    eq(other: MediaItem): boolean
-    neq(other: MediaItem): boolean
+    minus(other: MediaTime): MediaTime
+    plus(other: MediaTime): MediaTime
+    lt(other: MediaTime): boolean
+    gt(other: MediaTime): boolean
+    lte(other: MediaTime): boolean
+    gte(other: MediaTime): boolean
+    eq(other: MediaTime): boolean
+    neq(other: MediaTime): boolean
 
     /**
      * Makes a media time.
@@ -15593,8 +15979,10 @@ If the eventâ€™s calendar does not support availability settings, this propertyâ
     /**
      * Queries the medications a person is tracking in the Health app.
      *
-     * Medications use per-object authorization: the first time you call this, the system asks the
-     * person to choose which medications your script may access. Authorization is requested automatically.
+     * Automatically asks the person to choose which medications Scripting may read. Access also
+     * covers their dose events. Later queries may show medication selection again. Empty results
+     * do not indicate whether read access was granted. Closing selection may return an empty result;
+     * request failures reject the promise.
      *
      * Requires iOS 26.0 or later.
      * @param options Optional parameters for the query, including:
@@ -15614,6 +16002,11 @@ If the eventâ€™s calendar does not support availability settings, this propertyâ
 
     /**
      * Queries logged medication dose events (each time a medication was taken, skipped, snoozed, etc.).
+     *
+     * Automatically requests access to the selected medications, including their dose events.
+     * Can be called without first querying medications. The system may show medication selection
+     * again on later queries. Closing selection may return an empty result; request failures reject
+     * the promise.
      *
      * Requires iOS 26.0 or later.
      * @param options Optional parameters for the query, including:
@@ -16755,7 +17148,7 @@ If the length of the value parameter exceeds the length of the `maximumUpdateVal
   /**
    * Controls background keep-alive behavior for the Scripting App.
    * 
-   * Available in the main Scripting App: `Script.env === "index"` or `Script.env === "home_screen"`.
+   * Available in the main Scripting App: `Script.env === "index"`, `"home_screen"`, or `"camera_control"`.
    *
    * Request `keepAlive()` while foregrounded, before starting background work.
    * Release it with `stopKeepAlive()` when the work finishes.
@@ -20006,7 +20399,7 @@ If the length of the value parameter exceeds the length of the `maximumUpdateVal
      */
     getItems(): Promise<SpotlightIndexedItem[]>
   }
-  /** Persistent HTTP(S) download queues. Available in main-app scripts (index and home_screen). */
+  /** Persistent HTTP(S) download queues. Available in main-app scripts (index, home_screen, and camera_control). */
   namespace DownloadManager {
     type Mode = 'background' | 'foreground'
     type State = 'waiting' | 'running' | 'retrying' | 'suspended' | 'verifying' | 'publishing' | 'canceled' | 'completed' | 'failed' | 'removed'
@@ -20169,10 +20562,10 @@ If the length of the value parameter exceeds the length of the `maximumUpdateVal
 
 export { }
 
-/** Native device-service transports and protocols. Available in App scripts; no import is needed. */
+/** Plain TCP connections with length-prefixed XML/binary plist messages. Available in App scripts; no import is needed. */
 declare global {
 namespace DeviceServices {
-  type PlistValue = string | number | bigint | boolean | Date | Uint8Array | PlistValue[] | { [key: string]: PlistValue }
+  type PlistValue = string | number | boolean | Date | Uint8Array | PlistValue[] | { [key: string]: PlistValue }
   interface ConnectionOptions {
     host: string
     port: number
@@ -20184,64 +20577,10 @@ namespace DeviceServices {
   interface MessageOptions { timeout?: number }
   interface Connection {
     writePlist(value: PlistValue, options?: MessageOptions & { format?: "binary" | "xml" }): Promise<void>
-    /** Returns null only for EOF before the next message header. Integers outside the safe number range use bigint. */
+    /** Returns null only for EOF before the next message header. */
     readPlist(options?: MessageOptions): Promise<PlistValue | null>
-    /** RSDCheckin followed by StartService acknowledgment; TLS-required services are rejected. */
-    checkin(options?: MessageOptions & { label?: string }): Promise<void>
-    /** Permanently transfers this connection to AFC mode. */
-    openAFC(options?: MessageOptions): Promise<AFCClient>
-    close(): Promise<void>
-  }
-  interface RSDServiceOptions {
-    port?: number
-    /** Exact advertised name when port is omitted; descriptive metadata when port is provided. */
-    serviceName?: string
-    label?: string
-    /** Total directory/connection/check-in deadline in milliseconds, 1â€“300000; default 30000. */
-    timeout?: number
-    maximumFrameBytes?: number
-  }
-  interface RSDServiceSession {
-    readonly port: number
-    readonly serviceName: string | null
-    readonly connection: Connection
-    close(): Promise<void>
-  }
-  interface RSDSession {
-    /** Creates a fresh independent stream, adopts it and completes plist RSDCheckin. */
-    openService(options: RSDServiceOptions): Promise<RSDServiceSession>
-    /** Closes only this session's children and pending opens; does not close the borrowed tunnel handle. */
-    close(): Promise<void>
-  }
-  /** Borrows a genuine script-owned native tunnel. Pairing remains the script's responsibility; service names resolve natively. */
-  function openRSDSession(tunnel: VPNRSDTunnel): Promise<RSDSession>
-  interface FileProgress { bytesTransferred: number; totalBytes: number }
-  interface FileResult { bytesTransferred: number; seconds: number; sha256: string }
-  interface TransferOptions {
-    /** Absolute native filesystem path. */
-    localPath: string
-    remotePath: string
-    onProgress?: (progress: FileProgress) => void
-  }
-  interface FileTask {
-    result: Promise<FileResult>
-    /** Cancels this transfer and closes its connection. */
-    cancel(): void
-  }
-  interface AFCClient {
-    readDirectory(path: string): Promise<string[]>
-    stat(path: string): Promise<Record<string, string>>
-    makeDirectory(path: string): Promise<void>
-    rename(source: string, destination: string): Promise<void>
-    remove(path: string): Promise<void>
-    /** Streams a local file to a new remote path; use paths owned exclusively by your script. */
-    upload(options: TransferOptions): FileTask
-    /** Streams a remote file to a new local path, without replacing an existing local file. */
-    download(options: TransferOptions): FileTask
     close(): Promise<void>
   }
   function connect(options: ConnectionOptions): Promise<Connection>
-  /** Exclusively adopts a genuine native connection owned by this script, with no outstanding IO. */
-  function adopt(source: object, options?: { maximumFrameBytes?: number }): Connection
 }
 }
